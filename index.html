@@ -1800,22 +1800,93 @@
   // works inside most of those in-app browsers and lets the person pick LINE,
   // an email app, or "save file" directly from the system share menu.
 
+  // ===== แชร์เป็นลิงก์ Google Drive =====
+  // อัปโหลดไฟล์ Excel ไปโฟลเดอร์ "OPL Files" ผ่าน Google Apps Script
+  // (โปรเจกต์ "OPLmaker Drive Upload") แล้วให้ผู้ใช้ส่งลิงก์ต่อทาง LINE/อีเมล/เมนูแชร์
+  // วิธีนี้ใช้ได้ทั้ง Android และ iPhone เพราะ Chrome บน Android แชร์ไฟล์ .xlsx โดยตรงไม่ได้
+  const DRIVE_UPLOAD_URL = 'https://script.google.com/macros/s/AKfycbyS4E92vltCuqzVdd1uRroxUOPSaGAA9P9ZNBBMgZSyAAvJ927vnBEr7l0dO4PxQOvi0g/exec';
+  const DRIVE_UPLOAD_KEY = 'opl-9711277f81a2c994499a2e14';
+
   async function doShare(){
     const result = await buildWorkbookBlob();
     if(!result) return;
     const { blob, fileName } = result;
-    const shareFile = new File([blob], fileName, { type: blob.type });
-    if(navigator.canShare && navigator.share && navigator.canShare({ files: [shareFile] })){
-      try{
-        await navigator.share({ files: [shareFile], title: fileName });
-        setStatus('ส่งไฟล์ Excel เรียบร้อยแล้ว ✓ (เลือกแอปที่ต้องการ เช่น LINE หรืออีเมล)', 'ok');
-      }catch(err){
-        if(err && err.name === 'AbortError'){ setStatus('', ''); }
-        else { setStatus('ไม่สามารถแชร์ไฟล์ได้ กรุณาใช้ปุ่ม "ดาวน์โหลด" แทน', 'error'); }
-      }
-    } else {
-      setStatus('อุปกรณ์/เบราว์เซอร์นี้ไม่รองรับปุ่มแชร์ กรุณาใช้ปุ่ม "ดาวน์โหลด" แทน', 'error');
+
+    setStatus('กำลังอัปโหลดไฟล์ไป Google Drive…', '');
+    let link;
+    try{
+      const dataUrl = await blobToDataURL(blob);
+      const base64 = dataUrl.slice(dataUrl.indexOf(',') + 1);
+      // ไม่ใส่ Content-Type เพื่อให้เป็น text/plain จะได้ไม่ติด CORS preflight
+      const res = await fetch(DRIVE_UPLOAD_URL, {
+        method: 'POST',
+        body: JSON.stringify({ key: DRIVE_UPLOAD_KEY, fileName: fileName, file: base64 })
+      });
+      const json = await res.json();
+      if(!json.ok || !json.url) throw new Error(json.error || 'upload failed');
+      link = json.url;
+    }catch(err){
+      setStatus('อัปโหลดไป Google Drive ไม่สำเร็จ (ตรวจสอบอินเทอร์เน็ต) หรือใช้ปุ่ม "ดาวน์โหลด" แทน', 'error');
+      return;
     }
+
+    setStatus('อัปโหลดเรียบร้อย ✓ เลือกวิธีส่งลิงก์ด้านล่าง', 'ok');
+    showShareLinkPanel(link, fileName);
+  }
+
+  // แสดงลิงก์ + ปุ่มส่ง ให้ผู้ใช้แตะอีกครั้ง (เบราว์เซอร์ไม่ยอมเปิดเมนูแชร์เองหลังรออัปโหลด)
+  function showShareLinkPanel(link, fileName){
+    let panel = document.getElementById('share-link-panel');
+    if(!panel){
+      panel = document.createElement('div');
+      panel.id = 'share-link-panel';
+      panel.style.cssText = 'margin-top:12px;padding:12px;border:1px solid var(--border);' +
+        'border-radius:10px;background:#f6f9ff;display:flex;flex-direction:column;gap:8px;';
+      btnShare.parentElement.insertAdjacentElement('afterend', panel);
+    }
+    panel.innerHTML = '';
+
+    const label = document.createElement('div');
+    label.textContent = 'ลิงก์ไฟล์ Google Drive:';
+    label.style.cssText = 'font-size:0.85rem;font-weight:600;color:#374151;';
+
+    const input = document.createElement('input');
+    input.type = 'text'; input.readOnly = true; input.value = link;
+    input.onclick = function(){ input.select(); };
+
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;';
+    function mk(text, fn){
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = text;
+      b.style.cssText = 'flex:1;min-width:110px;padding:10px;border-radius:8px;border:1px solid var(--border);' +
+        'background:#fff;color:var(--text);font-family:inherit;font-size:0.9rem;cursor:pointer;';
+      b.onclick = fn; row.appendChild(b); return b;
+    }
+    const msg = 'OPL: ' + fileName.replace(/\.xlsx$/i, '');
+
+    if(navigator.share){
+      mk('แชร์ลิงก์', async function(){
+        try{ await navigator.share({ title: msg, text: msg, url: link }); }catch(_){}
+      });
+    }
+    mk('ส่งทาง LINE', function(){
+      window.location.href = 'https://line.me/R/share?text=' + encodeURIComponent(msg + '\n' + link);
+    });
+    mk('ส่งอีเมล', function(){
+      window.location.href = 'mailto:?subject=' + encodeURIComponent(msg) +
+        '&body=' + encodeURIComponent('ไฟล์ OPL: ' + link);
+    });
+    const copyBtn = mk('คัดลอกลิงก์', async function(){
+      try{ await navigator.clipboard.writeText(link); }
+      catch(_){ input.select(); try{ document.execCommand('copy'); }catch(__){} }
+      copyBtn.textContent = 'คัดลอกแล้ว ✓';
+    });
+
+    panel.appendChild(label);
+    panel.appendChild(input);
+    panel.appendChild(row);
+    panel.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }
 
   async function doDownload(){
